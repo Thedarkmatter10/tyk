@@ -2659,3 +2659,43 @@ func TestCertificateListing_RepeatedCalls(t *testing.T) {
 		_, _ = ts.Run(t, test.TestCase{Path: "/tyk/certs?mode=detailed&org_id=" + org, AdminAuth: true, Code: 200, BodyMatch: `^{"certs":\[\]}`})
 	})
 }
+
+// TestControlAPIMutualTLSConfigCacheKey verifies that the control API mutual-TLS
+// tls.Config is cached under the same key the handler looks it up by
+// (ServerName + listen port). Before the fix it was stored under the bare
+// ServerName, so the lookup always missed and the config plus the control API
+// CertPool were rebuilt (reading from the certificate store) on every handshake.
+func TestControlAPIMutualTLSConfigCacheKey(t *testing.T) {
+	ts := StartTest(nil)
+	defer ts.Close()
+
+	const listenPort = 9876
+	const serverName = "localhost"
+
+	globalConf := ts.Gw.GetConfig()
+	globalConf.Security.ControlAPIUseMutualTLS = true
+	globalConf.ControlAPIHostname = "" // empty hostname matches any ServerName
+	globalConf.ControlAPIPort = listenPort
+	ts.Gw.SetConfig(globalConf)
+
+	tlsConfigCache.Flush()
+	defer tlsConfigCache.Flush()
+
+	handler := ts.Gw.getTLSConfigForClient(&tls.Config{}, listenPort)
+
+	cfg, err := handler(&tls.ClientHelloInfo{ServerName: serverName})
+	assert.NoError(t, err)
+	// Confirms the control API mutual-TLS branch was actually taken.
+	assert.Equal(t, tls.RequireAndVerifyClientCert, cfg.ClientAuth)
+
+	// The config must be retrievable under the lookup key (ServerName + port).
+	lookupKey := fmt.Sprintf("%s%d", serverName, listenPort)
+	if _, found := tlsConfigCache.Get(lookupKey); !found {
+		t.Errorf("tls config not cached under lookup key %q; it is rebuilt on every handshake", lookupKey)
+	}
+
+	// And it must not be left under the bare ServerName (the pre-fix key).
+	if _, found := tlsConfigCache.Get(serverName); found {
+		t.Errorf("tls config cached under bare ServerName %q, which the lookup never uses", serverName)
+	}
+}

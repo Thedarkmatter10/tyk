@@ -564,7 +564,10 @@ func (gw *Gateway) getTLSConfigForClient(baseConfig *tls.Config, listenPort int)
 			newConfig.ClientAuth = tls.RequireAndVerifyClientCert
 			newConfig.ClientCAs = gw.CertificateManager.CertPool(gwConfig.Security.Certificates.ControlAPI)
 
-			tlsConfigCache.Set(hello.ServerName, newConfig, cache.DefaultExpiration)
+			// Cache under the same key the lookup uses (ServerName + listen port).
+			// Without the port suffix this entry is never retrieved, so the control
+			// API mTLS config and CertPool are rebuilt on every handshake.
+			tlsConfigCache.Set(hello.ServerName+listenPortStr, newConfig, cache.DefaultExpiration)
 			return newConfig, nil
 		}
 
